@@ -61,6 +61,9 @@ public:
   // Returns true if this ink moves cels
   virtual bool isCelMovement() const { return false; }
 
+  // Returns true if this ink only selects the layer below the cursor
+  virtual bool isSelectLayer() const { return false; }
+
   // Returns true if this ink selects layers automatically
   virtual bool isAutoSelectLayer() const { return false; }
 

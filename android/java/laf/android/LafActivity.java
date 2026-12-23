@@ -187,6 +187,7 @@ public class LafActivity extends Activity {
         .setPositiveButton("Continue", (dialog, which) -> requestFileAccess())
         .setNegativeButton("Not now", (dialog, which) ->
             prefs.edit().putBoolean("fileAccessRejected", true).apply())
+        .setCancelable(false)
         .show();
   }
 

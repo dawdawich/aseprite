@@ -547,6 +547,10 @@ bool StateWithWheelBehavior::onSetCursor(Editor* editor, const gfx::Point& mouse
       editor->showMouseCursor(kMoveCursor);
       return true;
     }
+    else if (ink->isSelectLayer()) {
+      editor->showMouseCursor(kArrowCursor);
+      return true;
+    }
   }
 
   // Draw

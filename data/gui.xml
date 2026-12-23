@@ -1403,6 +1403,14 @@
             controller="freehand" />
     </group>
 
+    <group id="layer_tools">
+      <tool id="select_layer"
+            text="@.select_layer"
+            ink="select_layer"
+            controller="freehand"
+            tooltip="@.select_layer_tooltip" />
+    </group>
+
     <group id="move_tools">
       <tool id="move"
             text="@.move"

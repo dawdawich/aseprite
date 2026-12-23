@@ -479,7 +479,7 @@ public:
            m_context->activeDocument(),
            m_tool->getText().c_str(),
            ((m_ink->isSelection() || m_ink->isEyedropper() || m_ink->isScrollMovement() ||
-             m_ink->isSlice() || m_ink->isZoom()) ?
+             m_ink->isSlice() || m_ink->isZoom() || m_ink->isSelectLayer()) ?
               DoesntModifyDocument :
               ModifyDocument))
     , m_floodfillSrcImage(nullptr)

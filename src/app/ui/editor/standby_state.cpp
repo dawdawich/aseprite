@@ -49,6 +49,7 @@
 #include "app/ui/main_window.h"
 #include "app/ui/skin/skin_theme.h"
 #include "app/ui/status_bar.h"
+#include "app/ui/timeline/timeline.h"
 #include "app/ui_context.h"
 #include "app/util/layer_utils.h"
 #include "app/util/new_image_from_mask.h"
@@ -153,6 +154,27 @@ bool StandbyState::onMouseDown(Editor* editor, MouseMessage* msg)
   // Start scroll loop
   if (editor->checkForScroll(msg) || editor->checkForZoom(msg))
     return true;
+
+  // Select the layer below the cursor (without moving it)
+  if (clickedInk->isSelectLayer()) {
+    ColorPicker picker;
+    picker.pickColor(site,
+                     editor->screenToEditorF(msg->position()),
+                     editor->projection(),
+                     ColorPicker::FromComposition);
+
+    if (Layer* pickedLayer = picker.layer()) {
+      App::instance()->timeline()->clearAndInvalidateRange();
+      editor->setLayer(pickedLayer);
+      editor->flashCurrentLayer();
+      StatusBar::instance()->showTip(2000,
+                                     Strings::statusbar_tips_layer_x_selected(pickedLayer->name()));
+    }
+    else {
+      StatusBar::instance()->showTip(1000, Strings::statusbar_tips_no_layer_here());
+    }
+    return true;
+  }
 
   // Move cel X,Y coordinates
   if (clickedInk->isCelMovement()) {

@@ -265,7 +265,7 @@ class SelectLayerInk : public Ink {
 public:
   Ink* clone() override { return new SelectLayerInk(*this); }
 
-  bool isCelMovement() const override { return true; }
+  bool isSelectLayer() const override { return true; }
   void prepareInk(ToolLoop* loop) override {}
   void inkHline(int x1, int y, int x2, ToolLoop* loop) override {}
 };

@@ -69,6 +69,7 @@ const char* WellKnownInks::PickBg = "pick_bg";
 const char* WellKnownInks::Zoom = "zoom";
 const char* WellKnownInks::Scroll = "scroll";
 const char* WellKnownInks::Move = "move";
+const char* WellKnownInks::SelectLayer = "select_layer";
 const char* WellKnownInks::SelectLayerAndMove = "select_layer_and_move";
 const char* WellKnownInks::Slice = "slice";
 const char* WellKnownInks::MoveSlice = "move_slice";
@@ -137,6 +138,7 @@ ToolBox::ToolBox()
   m_inks[WellKnownInks::Zoom] = new ZoomInk();
   m_inks[WellKnownInks::Scroll] = new ScrollInk();
   m_inks[WellKnownInks::Move] = new MoveInk(false);
+  m_inks[WellKnownInks::SelectLayer] = new SelectLayerInk();
   m_inks[WellKnownInks::SelectLayerAndMove] = new MoveInk(true);
   m_inks[WellKnownInks::Slice] = new SliceInk();
   m_inks[WellKnownInks::Blur] = new BlurInk();
