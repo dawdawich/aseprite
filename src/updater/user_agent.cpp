@@ -49,6 +49,10 @@ std::string getFullOSString()
 
   os << "macOS " << p.osVer.major() << "." << p.osVer.minor() << "." << p.osVer.patch();
 
+#elif LAF_ANDROID
+
+  os << "Android " << p.osVer.major();
+
 #else
 
   // ----------------------------------------------------------------------

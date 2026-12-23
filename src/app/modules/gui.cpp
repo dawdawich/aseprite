@@ -44,6 +44,10 @@
 #include "os/surface.h"
 #include "os/system.h"
 #include "os/window.h"
+
+#if LAF_ANDROID
+  #include "os/android/app.h"
+#endif
 #include "ui/intern.h"
 #include "ui/ui.h"
 
@@ -128,7 +132,12 @@ static bool create_main_window(bool gpuAccel, bool& maximized, std::string& last
   const os::SystemRef system = os::System::instance();
   try {
     if (!spec.frame().isEmpty() || !spec.contentRect().isEmpty()) {
-      spec.scale(scale == 0 ? 2 : std::clamp(scale, 1, 4));
+#if LAF_ANDROID
+      const int defaultScale = os::android_default_window_scale();
+#else
+      const int defaultScale = 2;
+#endif
+      spec.scale(scale == 0 ? defaultScale : std::clamp(scale, 1, 4));
       main_window = system->makeWindow(spec);
     }
   }

@@ -1,0 +1,13 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 1db8a16..860ef6e 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -78,7 +78,7 @@ elseif(APPLE)
+ 
+   target_sources(clip PRIVATE clip_osx.mm)
+   target_link_libraries(clip ${COCOA_LIBRARY})
+-elseif(UNIX AND NOT EMSCRIPTEN)
++elseif(UNIX AND NOT EMSCRIPTEN AND NOT ANDROID)
+   include(CheckIncludeFiles)
+   check_include_files(xcb/xcb.h HAVE_XCB_XLIB_H)
+ 

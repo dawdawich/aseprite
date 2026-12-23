@@ -195,9 +195,15 @@ if(ENABLE_ASEPRITE_EXE)
     set(INSTALL_OPT BUNDLE)
   endif()
 
-  add_executable(aseprite ${BUNDLE_PARAM}
-    main/main.cpp
-    ${main_resources})
+  if(ANDROID)
+    # Loaded by the Java activity (see android/ directory)
+    add_library(aseprite SHARED main/main.cpp)
+    set(INSTALL_OPT LIBRARY)
+  else()
+    add_executable(aseprite ${BUNDLE_PARAM}
+      main/main.cpp
+      ${main_resources})
+  endif()
   if(LAF_BACKEND STREQUAL "skia")
     if(WIN32)
       set_target_properties(aseprite PROPERTIES WIN32_EXECUTABLE true)

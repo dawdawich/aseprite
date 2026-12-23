@@ -27,6 +27,9 @@ void get_font_dirs(base::paths& fontDirs)
   }
 
   std::queue<std::string> q;
+#if LAF_ANDROID
+  q.push("/system/fonts");
+#endif
   q.push("~/.fonts");
   q.push("/usr/local/share/fonts");
   q.push("/usr/share/fonts");

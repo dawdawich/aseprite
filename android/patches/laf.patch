@@ -1,0 +1,2054 @@
+diff --git a/base/CMakeLists.txt b/base/CMakeLists.txt
+index 80e3a3a..4d001dd 100644
+--- a/base/CMakeLists.txt
++++ b/base/CMakeLists.txt
+@@ -72,8 +72,10 @@ elseif(APPLE)
+     uuid_osx.mm)
+ else()
+   set(BASE_SOURCES ${BASE_SOURCES}
+-    platform_unix.cpp
+     uuid_unix.cpp)
++  if(NOT ANDROID)
++    list(APPEND BASE_SOURCES platform_unix.cpp)
++  endif()
+ endif()
+ 
+ add_library(laf-base ${BASE_SOURCES})
+@@ -118,6 +120,9 @@ else()
+     find_library(FOUNDATION_LIBRARY Foundation)
+     target_compile_definitions(laf-base PUBLIC LAF_MACOS)
+     target_link_libraries(laf-base ${FOUNDATION_LIBRARY})
++  elseif(ANDROID)
++    # LAF_LINUX is not defined because it implies X11
++    target_compile_definitions(laf-base PUBLIC LAF_ANDROID)
+   else()
+     target_compile_definitions(laf-base PUBLIC LAF_LINUX)
+     target_link_libraries(laf-base pthread)
+diff --git a/base/fs_unix.h b/base/fs_unix.h
+index 11b7cee..3222015 100644
+--- a/base/fs_unix.h
++++ b/base/fs_unix.h
+@@ -169,6 +169,13 @@ void set_current_path(const std::string& path)
+ 
+ std::string get_app_path()
+ {
++#if LAF_ANDROID
++  // On Android /proc/self/exe is the app_process binary of the system,
++  // so the activity specifies where the app data is.
++  const char* appPath = getenv("LAF_APP_PATH");
++  return (appPath ? appPath : "");
++#endif
++
+   std::vector<char> path(MAXPATHLEN);
+ 
+ #if __APPLE__
+diff --git a/base/memory.cpp b/base/memory.cpp
+index 153e4c8..d46dd8a 100644
+--- a/base/memory.cpp
++++ b/base/memory.cpp
+@@ -312,7 +312,15 @@ void* base_aligned_alloc(std::size_t bytes, std::size_t alignment)
+   std::size_t misaligned = (bytes % alignment);
+   if (misaligned > 0)
+     bytes += alignment - misaligned;
++  #if LAF_ANDROID
++  // aligned_alloc() is available since API level 28
++  void* ptr = nullptr;
++  if (posix_memalign(&ptr, alignment < sizeof(void*) ? sizeof(void*) : alignment, bytes) != 0)
++    return nullptr;
++  return ptr;
++  #else
+   return aligned_alloc(alignment, bytes);
++  #endif
+ #endif
+ }
+ 
+diff --git a/base/platform.cpp b/base/platform.cpp
+index 8743dfb..704619a 100644
+--- a/base/platform.cpp
++++ b/base/platform.cpp
+@@ -14,6 +14,10 @@
+   #include <windows.h>
+ 
+ typedef LONG(WINAPI* RtlGetVersion_Func)(OSVERSIONINFOEX*);
++#elif LAF_ANDROID
++  #include <sys/system_properties.h>
++
++  #include <cstdlib>
+ #elif LAF_LINUX // Unix-like system
+   #include <sys/utsname.h>
+ #endif
+@@ -65,6 +69,15 @@ Platform get_platform()
+ 
+   p.osVer = get_osx_version();
+ 
++#elif LAF_ANDROID
++
++  // ----------------------------------------------------------------------
++  // Android
++
++  char release[PROP_VALUE_MAX] = "";
++  __system_property_get("ro.build.version.release", release);
++  p.osVer = Version(std::atoi(release), 0, 0, 0);
++
+ #elif LAF_LINUX
+ 
+   // ----------------------------------------------------------------------
+diff --git a/base/platform.h b/base/platform.h
+index 7d184c8..e1d9827 100644
+--- a/base/platform.h
++++ b/base/platform.h
+@@ -25,6 +25,7 @@ struct Platform {
+     Windows,
+     macOS,
+     Linux,
++    Android,
+   };
+ 
+   enum class Arch {
+@@ -39,6 +40,8 @@ struct Platform {
+     OS::Windows
+ #elif LAF_MACOS
+     OS::macOS
++#elif LAF_ANDROID
++    OS::Android
+ #else
+     OS::Linux
+ #endif
+diff --git a/cmake/FindSkia.cmake b/cmake/FindSkia.cmake
+index eee6ce0..ff5eee5 100644
+--- a/cmake/FindSkia.cmake
++++ b/cmake/FindSkia.cmake
+@@ -32,6 +32,9 @@ if(WIN32)
+   find_library(SKIA_OPENGL_LIBRARY opengl32)
+ elseif(APPLE)
+   find_library(SKIA_OPENGL_LIBRARY OpenGL NAMES GL)
++elseif(ANDROID)
++  # We use the raster backend only
++  set(SKIA_OPENGL_LIBRARY "")
+ else()
+   find_library(SKIA_OPENGL_LIBRARY opengl NAMES GL)
+ endif()
+@@ -199,9 +202,12 @@ target_compile_definitions(skia INTERFACE
+   SK_GAMMA_APPLY_TO_A8
+   SK_SCALAR_TO_FLOAT_EXCLUDED
+   SK_ALLOW_STATIC_GLOBAL_INITIALIZERS=1
+-  SK_SUPPORT_GPU=1
+-  SK_ENABLE_SKSL=1
+-  SK_GL=1)
++  SK_ENABLE_SKSL=1)
++if(ANDROID)
++  target_compile_definitions(skia INTERFACE SK_SUPPORT_GPU=0)
++else()
++  target_compile_definitions(skia INTERFACE SK_SUPPORT_GPU=1 SK_GL=1)
++endif()
+ 
+ # Freetype is used by skia, and it needs zlib and libpng
+ target_link_libraries(skia INTERFACE
+@@ -215,6 +221,9 @@ if(WIN32)
+ elseif(APPLE)
+   target_compile_definitions(skia INTERFACE
+     SK_BUILD_FOR_MAC)
++elseif(ANDROID)
++  target_compile_definitions(skia INTERFACE
++    SK_BUILD_FOR_ANDROID)
+ else()
+   target_compile_definitions(skia INTERFACE
+     SK_BUILD_FOR_UNIX)
+@@ -226,7 +235,16 @@ if(APPLE)
+     ${COCOA_LIBRARY})
+ endif()
+ 
+-if(UNIX AND NOT APPLE)
++if(ANDROID)
++  # Expat is needed by SkFontMgr on Android
++  find_library(EXPAT_LIBRARY expat PATHS "${SKIA_LIBRARY_DIR}" NO_DEFAULT_PATH)
++  if(EXPAT_LIBRARY)
++    target_link_libraries(skia INTERFACE ${EXPAT_LIBRARY})
++  endif()
++
++  target_link_options(skia BEFORE INTERFACE -Wl,--start-group)
++  target_link_libraries(skia INTERFACE -Wl,--end-group)
++elseif(UNIX AND NOT APPLE)
+   # Change the kN32_SkColorType ordering to BGRA to work in X windows.
+   target_compile_definitions(skia INTERFACE
+     SK_R32_SHIFT=16)
+diff --git a/dlgs/CMakeLists.txt b/dlgs/CMakeLists.txt
+index 34beaed..17f1533 100644
+--- a/dlgs/CMakeLists.txt
++++ b/dlgs/CMakeLists.txt
+@@ -8,7 +8,7 @@ if(WIN32)
+   target_sources(laf-dlgs PRIVATE win/file_dialog_win.cpp)
+ elseif(APPLE)
+   target_sources(laf-dlgs PRIVATE file_dialog_osx.mm)
+-else()
++elseif(NOT ANDROID)
+   target_sources(laf-dlgs PRIVATE file_dialog_x11.cpp)
+ endif()
+ 
+diff --git a/os/CMakeLists.txt b/os/CMakeLists.txt
+index cdb3f18..edd6bf6 100644
+--- a/os/CMakeLists.txt
++++ b/os/CMakeLists.txt
+@@ -7,13 +7,16 @@
+ 
+ set(LAF_OS_SOURCES
+   common/event_queue.cpp
+-  common/main.cpp
+   common/system.cpp
+   dnd.cpp
+   error.cpp
+   event.cpp
+   none/system.cpp
+   window.cpp)
++if(NOT ANDROID)
++  # On Android app_main() is called from android/app.cpp
++  list(APPEND LAF_OS_SOURCES common/main.cpp)
++endif()
+ if(WIN32)
+   list(APPEND LAF_OS_SOURCES
+     win/color_space.cpp
+@@ -49,6 +52,12 @@ elseif(APPLE)
+       osx/window.mm
+       gl/gl_context_nsgl.mm)
+   endif()
++elseif(ANDROID)
++  list(APPEND LAF_OS_SOURCES
++    android/app.cpp
++    android/event_queue.cpp
++    android/keys.cpp
++    android/window.cpp)
+ else()
+   list(APPEND LAF_OS_SOURCES
+     x11/dnd.cpp
+@@ -81,6 +90,9 @@ if(LAF_BACKEND STREQUAL "skia")
+   elseif(APPLE)
+     list(APPEND LAF_OS_SOURCES
+       skia/skia_window_osx.mm)
++  elseif(ANDROID)
++    list(APPEND LAF_OS_SOURCES
++      skia/skia_window_android.cpp)
+   else()
+     list(APPEND LAF_OS_SOURCES
+       skia/skia_window_x11.cpp)
+@@ -131,6 +143,8 @@ elseif(APPLE)
+     -Werror=inconsistent-missing-override
+     # Use Automatic Reference Counting
+     -fobjc-arc)
++elseif(ANDROID)
++  list(APPEND LAF_OS_PLATFORM_LIBS android log)
+ else()
+   find_package(Threads REQUIRED)
+   list(APPEND LAF_OS_PLATFORM_LIBS ${CMAKE_THREAD_LIBS_INIT})
+diff --git a/os/android/app.cpp b/os/android/app.cpp
+new file mode 100644
+index 0000000..ac06de1
+--- /dev/null
++++ b/os/android/app.cpp
+@@ -0,0 +1,401 @@
++// LAF OS Library
++//
++// This file is released under the terms of the MIT license.
++// Read LICENSE.txt for more information.
++
++#ifdef HAVE_CONFIG_H
++  #include "config.h"
++#endif
++
++#include "os/android/app.h"
++
++#include <android/log.h>
++#include <android/native_window_jni.h>
++#include <jni.h>
++#include <pthread.h>
++#include <unistd.h>
++
++#include <algorithm>
++#include <chrono>
++#include <cmath>
++#include <cstdlib>
++#include <vector>
++
++extern int app_main(int argc, char* argv[]);
++
++namespace os {
++
++namespace {
++
++JavaVM* g_vm = nullptr;
++jobject g_activity = nullptr; // Global reference to the current activity
++std::mutex g_activityMutex;
++
++// Attached threads are detached when they finish (see make_detach_key())
++pthread_key_t g_detachKey;
++
++JNIEnv* get_env()
++{
++  JNIEnv* env = nullptr;
++  if (g_vm->GetEnv((void**)&env, JNI_VERSION_1_6) == JNI_EDETACHED) {
++    g_vm->AttachCurrentThread(&env, nullptr);
++    pthread_setspecific(g_detachKey, env);
++  }
++  return env;
++}
++
++std::string from_jstring(JNIEnv* env, jstring str)
++{
++  if (!str)
++    return std::string();
++  const char* chars = env->GetStringUTFChars(str, nullptr);
++  std::string result(chars ? chars : "");
++  if (chars)
++    env->ReleaseStringUTFChars(str, chars);
++  return result;
++}
++
++// Text comes as UTF-8 bytes because JNI strings use "modified UTF-8".
++std::string from_jbytes(JNIEnv* env, jbyteArray bytes)
++{
++  std::string result(env->GetArrayLength(bytes), '\0');
++  env->GetByteArrayRegion(bytes, 0, result.size(), (jbyte*)result.data());
++  return result;
++}
++
++template<typename... Args>
++void call_activity(const char* method, const char* signature, Args... args)
++{
++  const std::lock_guard lock(g_activityMutex);
++  JNIEnv* env = get_env();
++  if (!env || !g_activity)
++    return;
++  jclass cls = env->GetObjectClass(g_activity);
++  if (jmethodID id = env->GetMethodID(cls, method, signature))
++    env->CallVoidMethod(g_activity, id, args...);
++  if (env->ExceptionCheck()) {
++    env->ExceptionDescribe();
++    env->ExceptionClear();
++  }
++  env->DeleteLocalRef(cls);
++}
++
++// Redirects stdout/stderr to logcat.
++void* log_thread(void* data)
++{
++  const int fd = int(intptr_t(data));
++  std::string line;
++  char buf[512];
++  ssize_t n;
++  while ((n = read(fd, buf, sizeof(buf))) > 0) {
++    for (ssize_t i = 0; i < n; ++i) {
++      if (buf[i] == '\n') {
++        __android_log_write(ANDROID_LOG_INFO, "aseprite", line.c_str());
++        line.clear();
++      }
++      else
++        line.push_back(buf[i]);
++    }
++  }
++  return nullptr;
++}
++
++void redirect_output()
++{
++  int fds[2];
++  if (pipe(fds) != 0)
++    return;
++  setvbuf(stdout, nullptr, _IOLBF, 0);
++  setvbuf(stderr, nullptr, _IONBF, 0);
++  dup2(fds[1], STDOUT_FILENO);
++  dup2(fds[1], STDERR_FILENO);
++  close(fds[1]);
++
++  pthread_t thread;
++  if (pthread_create(&thread, nullptr, log_thread, (void*)intptr_t(fds[0])) == 0)
++    pthread_detach(thread);
++}
++
++void* main_thread(void*)
++{
++  AndroidApp::instance()->waitNativeWindow();
++
++  const char* appPath = std::getenv("LAF_APP_PATH");
++  std::vector<std::string> args = { appPath ? appPath : "app" };
++  std::vector<char*> argv;
++  for (auto& arg : args)
++    argv.push_back(arg.data());
++  argv.push_back(nullptr);
++
++  app_main(int(args.size()), argv.data());
++
++  call_activity("onNativeExit", "()V");
++  return nullptr;
++}
++
++} // anonymous namespace
++
++AndroidApp* AndroidApp::instance()
++{
++  // Never destroyed as the Java thread can use it at exit time.
++  static AndroidApp* app = new AndroidApp;
++  return app;
++}
++
++void AndroidApp::setNativeWindow(ANativeWindow* window, const int width, const int height)
++{
++  {
++    const std::lock_guard lock(m_windowMutex);
++    if (m_window)
++      ANativeWindow_release(m_window);
++    m_window = window;
++    if (m_window)
++      ANativeWindow_setBuffersGeometry(m_window, 0, 0, WINDOW_FORMAT_RGBX_8888);
++  }
++  if (!window)
++    return;
++
++  bool resized;
++  {
++    const std::lock_guard lock(m_mutex);
++    resized = (m_size != gfx::Size(width, height));
++    m_size = gfx::Size(width, height);
++  }
++
++  AndroidInput input;
++  input.type = (resized ? AndroidInput::Type::Resize : AndroidInput::Type::Redraw);
++  pushInput(std::move(input));
++}
++
++void AndroidApp::pushInput(AndroidInput&& input)
++{
++  {
++    const std::lock_guard lock(m_mutex);
++    m_input.push_back(std::move(input));
++  }
++  m_cv.notify_all();
++}
++
++bool AndroidApp::popInput(AndroidInput& input)
++{
++  const std::lock_guard lock(m_mutex);
++  if (m_input.empty())
++    return false;
++  input = std::move(m_input.front());
++  m_input.pop_front();
++  return true;
++}
++
++void AndroidApp::wait(const double seconds)
++{
++  std::unique_lock lock(m_mutex);
++  const auto ready = [this] { return m_wakeUp || !m_input.empty(); };
++  if (seconds < 0.0)
++    m_cv.wait(lock, ready);
++  else
++    m_cv.wait_for(lock, std::chrono::duration<double>(seconds), ready);
++  m_wakeUp = false;
++}
++
++void AndroidApp::waitNativeWindow()
++{
++  std::unique_lock lock(m_mutex);
++  m_cv.wait(lock, [this] { return m_size.w > 0 && m_size.h > 0; });
++}
++
++void AndroidApp::wakeUp()
++{
++  {
++    const std::lock_guard lock(m_mutex);
++    m_wakeUp = true;
++  }
++  m_cv.notify_all();
++}
++
++gfx::Size AndroidApp::windowSize() const
++{
++  const std::lock_guard lock(m_mutex);
++  return m_size;
++}
++
++void AndroidApp::withNativeWindow(const std::function<void(ANativeWindow*)>& func)
++{
++  const std::lock_guard lock(m_windowMutex);
++  if (m_window)
++    func(m_window);
++}
++
++void AndroidApp::showKeyboard(const bool state, const int caretY)
++{
++  call_activity("showKeyboard", "(ZI)V", jboolean(state), jint(caretY));
++}
++
++int android_default_window_scale()
++{
++  return std::clamp(int(std::ceil(AndroidApp::instance()->density())), 1, 4);
++}
++
++} // namespace os
++
++//////////////////////////////////////////////////////////////////////
++// Native methods of the Java activity
++
++using os::AndroidApp;
++using os::AndroidInput;
++
++static void native_attach(JNIEnv* env, jobject activity, jfloat density)
++{
++  const std::lock_guard lock(os::g_activityMutex);
++  if (os::g_activity)
++    env->DeleteGlobalRef(os::g_activity);
++  os::g_activity = env->NewGlobalRef(activity);
++  AndroidApp::instance()->setDensity(density);
++}
++
++static void native_start(JNIEnv* env, jobject, jobjectArray vars)
++{
++  static bool started = false;
++  if (started) // The activity was re-created in the same process
++    return;
++  started = true;
++
++  // Pairs of environment variables: name, value
++  const int n = env->GetArrayLength(vars);
++  for (int i = 0; i + 1 < n; i += 2) {
++    setenv(os::from_jstring(env, (jstring)env->GetObjectArrayElement(vars, i)).c_str(),
++           os::from_jstring(env, (jstring)env->GetObjectArrayElement(vars, i + 1)).c_str(),
++           1);
++  }
++
++  os::redirect_output();
++
++  // Default stack size for secondary threads is just ~1MB on Android
++  pthread_attr_t attr;
++  pthread_attr_init(&attr);
++  pthread_attr_setstacksize(&attr, 8 * 1024 * 1024);
++  pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
++  pthread_t thread;
++  pthread_create(&thread, &attr, os::main_thread, nullptr);
++  pthread_attr_destroy(&attr);
++}
++
++static void native_surface(JNIEnv* env, jobject, jobject surface, jint width, jint height)
++{
++  AndroidApp::instance()->setNativeWindow(
++    surface ? ANativeWindow_fromSurface(env, surface) : nullptr,
++    width,
++    height);
++}
++
++static void native_pointer(JNIEnv*,
++                           jobject,
++                           jint action,
++                           jint pointerCount,
++                           jint toolType,
++                           jint buttonState,
++                           jint metaState,
++                           jfloat x0,
++                           jfloat y0,
++                           jfloat x1,
++                           jfloat y1,
++                           jfloat pressure)
++{
++  AndroidInput in;
++  in.type = AndroidInput::Type::Pointer;
++  in.action = action;
++  in.pointerCount = pointerCount;
++  in.toolType = toolType;
++  in.buttonState = buttonState;
++  in.metaState = metaState;
++  in.x[0] = x0;
++  in.y[0] = y0;
++  in.x[1] = x1;
++  in.y[1] = y1;
++  in.pressure = pressure;
++  AndroidApp::instance()->pushInput(std::move(in));
++}
++
++static void native_scroll(JNIEnv*, jobject, jfloat x, jfloat y, jfloat h, jfloat v, jint metaState)
++{
++  AndroidInput in;
++  in.type = AndroidInput::Type::Scroll;
++  in.x[0] = x;
++  in.y[0] = y;
++  in.hscroll = h;
++  in.vscroll = v;
++  in.metaState = metaState;
++  AndroidApp::instance()->pushInput(std::move(in));
++}
++
++static void native_key(JNIEnv*,
++                       jobject,
++                       jboolean down,
++                       jint keyCode,
++                       jint unicode,
++                       jint metaState,
++                       jint repeat)
++{
++  AndroidInput in;
++  in.type = AndroidInput::Type::Key;
++  in.down = down;
++  in.keyCode = keyCode;
++  in.unicode = unicode;
++  in.metaState = metaState;
++  in.repeat = repeat;
++  AndroidApp::instance()->pushInput(std::move(in));
++}
++
++static void push_text(AndroidInput::Type type, JNIEnv* env, jbyteArray text)
++{
++  AndroidInput in;
++  in.type = type;
++  in.text = os::from_jbytes(env, text);
++  AndroidApp::instance()->pushInput(std::move(in));
++}
++
++static void native_text(JNIEnv* env, jobject, jbyteArray text)
++{
++  push_text(AndroidInput::Type::Text, env, text);
++}
++
++static void native_open(JNIEnv* env, jobject, jbyteArray path)
++{
++  push_text(AndroidInput::Type::Open, env, path);
++}
++
++static void native_active(JNIEnv*, jobject, jboolean active)
++{
++  AndroidInput in;
++  in.type = (active ? AndroidInput::Type::Resume : AndroidInput::Type::Pause);
++  AndroidApp::instance()->pushInput(std::move(in));
++}
++
++#ifndef LAF_ANDROID_ACTIVITY_CLASS
++  #define LAF_ANDROID_ACTIVITY_CLASS "laf/android/LafActivity"
++#endif
++
++extern "C" JNIEXPORT jint JNI_OnLoad(JavaVM* vm, void*)
++{
++  os::g_vm = vm;
++  pthread_key_create(&os::g_detachKey, [](void*) { os::g_vm->DetachCurrentThread(); });
++
++  JNIEnv* env = nullptr;
++  if (vm->GetEnv((void**)&env, JNI_VERSION_1_6) != JNI_OK)
++    return JNI_ERR;
++
++  static const JNINativeMethod methods[] = {
++    { "nativeAttach",  "(F)V",                               (void*)native_attach  },
++    { "nativeStart",   "([Ljava/lang/String;)V",             (void*)native_start   },
++    { "nativeSurface", "(Landroid/view/Surface;II)V",        (void*)native_surface },
++    { "nativePointer", "(IIIIIFFFFF)V",                      (void*)native_pointer },
++    { "nativeScroll",  "(FFFFI)V",                           (void*)native_scroll  },
++    { "nativeKey",     "(ZIIII)V",                           (void*)native_key     },
++    { "nativeText",    "([B)V",                              (void*)native_text    },
++    { "nativeOpen",    "([B)V",                              (void*)native_open    },
++    { "nativeActive",  "(Z)V",                               (void*)native_active  },
++  };
++  jclass cls = env->FindClass(LAF_ANDROID_ACTIVITY_CLASS);
++  if (!cls || env->RegisterNatives(cls, methods, std::size(methods)) != JNI_OK)
++    return JNI_ERR;
++  return JNI_VERSION_1_6;
++}
+diff --git a/os/android/app.h b/os/android/app.h
+new file mode 100644
+index 0000000..4c22896
+--- /dev/null
++++ b/os/android/app.h
+@@ -0,0 +1,105 @@
++// LAF OS Library
++//
++// This file is released under the terms of the MIT license.
++// Read LICENSE.txt for more information.
++
++#ifndef OS_ANDROID_APP_INCLUDED
++#define OS_ANDROID_APP_INCLUDED
++#pragma once
++
++#include "gfx/size.h"
++
++#include <condition_variable>
++#include <deque>
++#include <functional>
++#include <mutex>
++#include <string>
++
++struct ANativeWindow;
++
++namespace os {
++
++// Raw input received from the Java activity (UI thread). It's converted
++// to os::Event in the app thread (see EventQueueAndroid), so we never
++// touch os::Window/os::System instances from the Java UI thread.
++struct AndroidInput {
++  enum class Type { Pointer, Scroll, Key, Text, Resize, Redraw, Pause, Resume, Open, Close };
++
++  static constexpr int kMaxPointers = 2;
++
++  Type type = Type::Redraw;
++
++  // Pointer/Scroll
++  int action = 0; // AMOTION_EVENT_ACTION_*
++  int pointerCount = 0;
++  int toolType = 0;    // AMOTION_EVENT_TOOL_TYPE_*
++  int buttonState = 0; // AMOTION_EVENT_BUTTON_*
++  float x[kMaxPointers] = { 0.0f, 0.0f };
++  float y[kMaxPointers] = { 0.0f, 0.0f };
++  float pressure = 0.0f;
++  float hscroll = 0.0f;
++  float vscroll = 0.0f;
++
++  // Key
++  bool down = false;
++  int keyCode = 0; // AKEYCODE_*
++  int unicode = 0;
++  int metaState = 0; // AMETA_*
++  int repeat = 0;
++
++  // Text to insert (UTF-8), or file to open
++  std::string text;
++};
++
++// Bridge between the Java activity and the app thread.
++class AndroidApp {
++public:
++  static AndroidApp* instance();
++
++  // Functions for the Java UI thread
++  void setNativeWindow(ANativeWindow* window, int width, int height);
++  void pushInput(AndroidInput&& input);
++
++  // Functions for the app thread
++  bool popInput(AndroidInput& input);
++  // Waits for input for the given seconds (or infinitely if it's
++  // negative) or until wakeUp() is called.
++  void wait(double seconds);
++  void waitNativeWindow();
++
++  // Can be called from any thread
++  void wakeUp();
++  gfx::Size windowSize() const;
++  float density() const { return m_density; }
++  void setDensity(float density) { m_density = density; }
++
++  // Calls the function with the current native window locked, i.e. the
++  // Java surface cannot be destroyed until the function returns. The
++  // function isn't called if there is no surface (app in background).
++  void withNativeWindow(const std::function<void(ANativeWindow*)>& func);
++
++  // Java calls
++  void showKeyboard(bool state, int caretY);
++
++  // Called from the app thread when the activity goes to background.
++  // The OS can kill the process at any time after this.
++  std::function<void()> onPause;
++
++private:
++  mutable std::mutex m_mutex;
++  std::condition_variable m_cv;
++  std::deque<AndroidInput> m_input;
++  bool m_wakeUp = false;
++  gfx::Size m_size;
++  float m_density = 1.0f;
++
++  std::mutex m_windowMutex;
++  ANativeWindow* m_window = nullptr;
++};
++
++// Default window scale for the screen density of this device.
++int android_default_window_scale();
++
++} // namespace os
++
++#endif
+diff --git a/os/android/event_queue.cpp b/os/android/event_queue.cpp
+new file mode 100644
+index 0000000..c6cf4b3
+--- /dev/null
++++ b/os/android/event_queue.cpp
+@@ -0,0 +1,497 @@
++// LAF OS Library
++//
++// This file is released under the terms of the MIT license.
++// Read LICENSE.txt for more information.
++
++#ifdef HAVE_CONFIG_H
++  #include "config.h"
++#endif
++
++#include "os/android/event_queue.h"
++
++#include "base/string.h"
++#include "os/android/keys.h"
++#include "os/android/system.h"
++#include "os/android/window.h"
++
++#include <android/input.h>
++
++#include <algorithm>
++#include <cmath>
++
++namespace os {
++
++namespace {
++
++// Time to wait for a second finger before we send the MouseDown event,
++// so a two-finger gesture doesn't paint a pixel with the first finger.
++constexpr base::tick_t kPendingTouchMsecs = 80;
++constexpr base::tick_t kTapMsecs = 300;
++constexpr base::tick_t kDoubleClickMsecs = 300;
++
++// In density-independent pixels
++constexpr float kTouchSlop = 8.0f;
++constexpr float kDoubleClickSlop = 16.0f;
++
++float dp(const float value)
++{
++  return value * AndroidApp::instance()->density();
++}
++
++PointerType get_pointer_type(const int toolType)
++{
++  switch (toolType) {
++    case AMOTION_EVENT_TOOL_TYPE_FINGER: return PointerType::Touch;
++    case AMOTION_EVENT_TOOL_TYPE_STYLUS: return PointerType::Pen;
++    case AMOTION_EVENT_TOOL_TYPE_ERASER: return PointerType::Eraser;
++    case AMOTION_EVENT_TOOL_TYPE_MOUSE:  return PointerType::Mouse;
++  }
++  return PointerType::Unknown;
++}
++
++Event::MouseButton get_button(const int buttonState)
++{
++  if (buttonState & (AMOTION_EVENT_BUTTON_SECONDARY | AMOTION_EVENT_BUTTON_STYLUS_PRIMARY))
++    return Event::RightButton;
++  if (buttonState & (AMOTION_EVENT_BUTTON_TERTIARY | AMOTION_EVENT_BUTTON_STYLUS_SECONDARY))
++    return Event::MiddleButton;
++  return Event::LeftButton;
++}
++
++} // anonymous namespace
++
++void EventQueueAndroid::queueEvent(const Event& ev)
++{
++  {
++    const std::lock_guard lock(m_mutex);
++    m_events.push_back(ev);
++  }
++  AndroidApp::instance()->wakeUp();
++}
++
++void EventQueueAndroid::clearEvents()
++{
++  // Destroy events (and their window references) without the lock.
++  std::deque<Event> events;
++  const std::lock_guard lock(m_mutex);
++  std::swap(events, m_events);
++}
++
++bool EventQueueAndroid::popEvent(Event& ev)
++{
++  const std::lock_guard lock(m_mutex);
++  if (m_events.empty())
++    return false;
++  ev = std::move(m_events.front());
++  m_events.pop_front();
++  return true;
++}
++
++bool EventQueueAndroid::isEmpty() const
++{
++  const std::lock_guard lock(m_mutex);
++  return m_events.empty();
++}
++
++void EventQueueAndroid::getEvent(Event& ev, double timeout)
++{
++  AndroidApp* app = AndroidApp::instance();
++  const base::tick_t start = base::current_tick();
++
++  ev.setWindow(nullptr);
++
++  while (true) {
++    AndroidInput input;
++    while (app->popInput(input))
++      processInput(input);
++
++    // Enough time without a second finger?
++    base::tick_t pendingMsecs = 0;
++    if (m_touch == Touch::Pending) {
++      const base::tick_t elapsed = base::current_tick() - m_downTick;
++      if (elapsed >= kPendingTouchMsecs)
++        commitPendingTouch();
++      else
++        pendingMsecs = kPendingTouchMsecs - elapsed;
++    }
++
++    WindowAndroid* window = WindowAndroid::instance();
++    const bool empty = isEmpty();
++    if (window)
++      window->flushPaint(empty);
++
++    if (popEvent(ev))
++      return;
++
++    double wait = timeout; // Negative = infinite
++    if (timeout >= 0.0) {
++      wait = timeout - double(base::current_tick() - start) / 1000.0;
++      if (wait <= 0.0)
++        break;
++    }
++    if (pendingMsecs > 0) {
++      const double pending = double(pendingMsecs) / 1000.0;
++      wait = (wait < 0.0 ? pending : std::min(wait, pending));
++    }
++    app->wait(wait);
++  }
++
++  ev.setType(Event::None);
++}
++
++void EventQueueAndroid::processInput(const AndroidInput& in)
++{
++  WindowAndroid* window = WindowAndroid::instance();
++
++  switch (in.type) {
++    case AndroidInput::Type::Pointer: processPointer(in); break;
++    case AndroidInput::Type::Scroll:  processScroll(in); break;
++    case AndroidInput::Type::Key:     processKey(in); break;
++    case AndroidInput::Type::Text:    processText(in); break;
++
++    case AndroidInput::Type::Resize:
++      if (window)
++        window->onNativeResize();
++      break;
++
++    case AndroidInput::Type::Redraw:
++      if (window)
++        window->invalidate();
++      break;
++
++    case AndroidInput::Type::Pause: {
++      android_reset_keys();
++      if (AndroidApp::instance()->onPause)
++        AndroidApp::instance()->onPause();
++      Event ev;
++      ev.setType(Event::AppLeave);
++      queueEvent(ev);
++      break;
++    }
++
++    case AndroidInput::Type::Resume: {
++      Event ev;
++      ev.setType(Event::AppEnter);
++      queueEvent(ev);
++      break;
++    }
++
++    case AndroidInput::Type::Open: {
++      Event ev;
++      ev.setType(Event::DropFiles);
++      ev.setFiles({ in.text });
++      if (window)
++        window->queueEvent(ev);
++      break;
++    }
++
++    case AndroidInput::Type::Close: {
++      Event ev;
++      ev.setType(Event::CloseApp);
++      queueEvent(ev);
++      break;
++    }
++  }
++}
++
++void EventQueueAndroid::processPointer(const AndroidInput& in)
++{
++  const PointerType pointerType = get_pointer_type(in.toolType);
++  m_modifiers = android_modifiers(in.metaState);
++  m_pointerType = pointerType;
++  m_pressure = in.pressure;
++
++  // Keep processing the active touch gesture if it's still running
++  if (pointerType == PointerType::Touch || m_touch != Touch::None)
++    processFingers(in);
++  else
++    processMouseLike(in);
++}
++
++// Mouse or stylus
++void EventQueueAndroid::processMouseLike(const AndroidInput& in)
++{
++  const float x = in.x[0];
++  const float y = in.y[0];
++
++  switch (in.action) {
++    case AMOTION_EVENT_ACTION_DOWN:
++      m_button = get_button(in.buttonState);
++      mouseEvent(Event::MouseMove, x, y, Event::NoneButton);
++      mouseDown(x, y, m_button);
++      break;
++
++    case AMOTION_EVENT_ACTION_MOVE:
++    case AMOTION_EVENT_ACTION_HOVER_MOVE: mouseEvent(Event::MouseMove, x, y, m_button); break;
++
++    case AMOTION_EVENT_ACTION_UP:
++    case AMOTION_EVENT_ACTION_CANCEL:
++      if (m_button != Event::NoneButton) {
++        mouseEvent(Event::MouseUp, x, y, m_button);
++        m_button = Event::NoneButton;
++      }
++      break;
++
++    case AMOTION_EVENT_ACTION_HOVER_ENTER:
++      mouseEvent(Event::MouseEnter, x, y, Event::NoneButton);
++      break;
++
++    case AMOTION_EVENT_ACTION_HOVER_EXIT:
++      // A HOVER_EXIT is received just before each DOWN, and we don't
++      // want to lose the widget below the mouse in that case.
++      break;
++  }
++}
++
++void EventQueueAndroid::processFingers(const AndroidInput& in)
++{
++  const float x = in.x[0];
++  const float y = in.y[0];
++
++  switch (in.action) {
++    case AMOTION_EVENT_ACTION_DOWN:
++      m_touch = Touch::Pending;
++      m_downTick = base::current_tick();
++      m_downX = x;
++      m_downY = y;
++      m_maxFingers = 1;
++      break;
++
++    case AMOTION_EVENT_ACTION_POINTER_DOWN:
++      m_maxFingers = std::max(m_maxFingers, in.pointerCount);
++      if (m_touch == Touch::Pending || m_touch == Touch::Gesture) {
++        if (m_touch == Touch::Pending) {
++          m_gestureMoved = false;
++          mouseEvent(Event::MouseMove, m_downX, m_downY, Event::NoneButton);
++        }
++        m_touch = Touch::Gesture;
++        m_centerX = m_startX = (in.x[0] + in.x[1]) / 2.0f;
++        m_centerY = m_startY = (in.y[0] + in.y[1]) / 2.0f;
++        m_distance = m_startDistance = std::hypot(in.x[1] - in.x[0], in.y[1] - in.y[0]);
++        m_restX = m_restY = 0.0f;
++      }
++      break;
++
++    case AMOTION_EVENT_ACTION_MOVE:
++      if (m_touch == Touch::Pending && std::hypot(x - m_downX, y - m_downY) > dp(kTouchSlop))
++        commitPendingTouch();
++
++      if (m_touch == Touch::Dragging)
++        mouseEvent(Event::MouseMove, x, y, Event::LeftButton);
++      else if (m_touch == Touch::Gesture && in.pointerCount >= 2)
++        processGesture(in);
++      break;
++
++    case AMOTION_EVENT_ACTION_POINTER_UP:
++      // The remaining fingers have other indexes, so the center of the
++      // gesture would jump.
++      if (m_touch == Touch::Gesture && m_gestureMoved)
++        m_touch = Touch::Ignore;
++      else if (m_touch == Touch::Dragging) {
++        mouseEvent(Event::MouseUp, x, y, Event::LeftButton);
++        m_touch = Touch::Ignore;
++      }
++      break;
++
++    case AMOTION_EVENT_ACTION_UP:
++      if (m_touch == Touch::Pending)
++        commitPendingTouch();
++
++      if (m_touch == Touch::Dragging) {
++        mouseEvent(Event::MouseUp, x, y, Event::LeftButton);
++      }
++      else if (m_touch == Touch::Gesture && !m_gestureMoved &&
++               base::current_tick() - m_downTick < kTapMsecs) {
++        if (m_maxFingers == 2) {
++          mouseDown(m_downX, m_downY, Event::RightButton);
++          mouseEvent(Event::MouseUp, m_downX, m_downY, Event::RightButton);
++        }
++        else if (m_maxFingers == 3) {
++          keyEvent(kKeyZ, 0, kKeyCtrlModifier);
++        }
++      }
++      m_touch = Touch::None;
++      break;
++
++    case AMOTION_EVENT_ACTION_CANCEL:
++      if (m_touch == Touch::Dragging)
++        mouseEvent(Event::MouseUp, x, y, Event::LeftButton);
++      m_touch = Touch::None;
++      break;
++  }
++}
++
++void EventQueueAndroid::processGesture(const AndroidInput& in)
++{
++  WindowAndroid* window = WindowAndroid::instance();
++  if (!window)
++    return;
++
++  const float cx = (in.x[0] + in.x[1]) / 2.0f;
++  const float cy = (in.y[0] + in.y[1]) / 2.0f;
++  const float distance = std::hypot(in.x[1] - in.x[0], in.y[1] - in.y[0]);
++
++  if (!m_gestureMoved) {
++    if (std::hypot(cx - m_startX, cy - m_startY) < dp(kTouchSlop) &&
++        std::abs(distance - m_startDistance) < dp(kTouchSlop) * 2.0f) {
++      return;
++    }
++    m_gestureMoved = true;
++    m_centerX = cx;
++    m_centerY = cy;
++    m_distance = distance;
++    mouseEvent(Event::MouseMove, cx, cy, Event::NoneButton);
++    return;
++  }
++
++  const float scale = float(window->scale());
++  const gfx::Point pos(int(cx / scale), int(cy / scale));
++
++  // Scroll in window surface pixels (keeping the fractional part)
++  m_restX += (m_centerX - cx) / scale;
++  m_restY += (m_centerY - cy) / scale;
++  const gfx::Point delta(int(std::trunc(m_restX)), int(std::trunc(m_restY)));
++  if (delta != gfx::Point(0, 0)) {
++    m_restX -= delta.x;
++    m_restY -= delta.y;
++
++    Event ev;
++    ev.setType(Event::MouseWheel);
++    ev.setPosition(pos);
++    ev.setModifiers(m_modifiers);
++    ev.setPointerType(PointerType::Touch);
++    ev.setWheelDelta(delta);
++    ev.setPreciseWheel(true);
++    window->queueEvent(ev);
++  }
++
++  if (m_distance > 1.0f && distance != m_distance) {
++    Event ev;
++    ev.setType(Event::TouchMagnify);
++    ev.setPosition(pos);
++    ev.setModifiers(m_modifiers);
++    ev.setPointerType(PointerType::Touch);
++    ev.setMagnification(distance / m_distance - 1.0f);
++    window->queueEvent(ev);
++  }
++
++  m_centerX = cx;
++  m_centerY = cy;
++  m_distance = distance;
++}
++
++void EventQueueAndroid::commitPendingTouch()
++{
++  m_touch = Touch::Dragging;
++  mouseEvent(Event::MouseMove, m_downX, m_downY, Event::NoneButton);
++  mouseDown(m_downX, m_downY, Event::LeftButton);
++}
++
++void EventQueueAndroid::processScroll(const AndroidInput& in)
++{
++  WindowAndroid* window = WindowAndroid::instance();
++  if (!window)
++    return;
++
++  const auto sign = [](float v) { return (v > 0.0f ? 1 : v < 0.0f ? -1 : 0); };
++  m_modifiers = android_modifiers(in.metaState);
++
++  Event ev;
++  ev.setType(Event::MouseWheel);
++  ev.setPosition(gfx::Point(int(in.x[0]), int(in.y[0])) / window->scale());
++  ev.setModifiers(m_modifiers);
++  ev.setPointerType(PointerType::Mouse);
++  ev.setWheelDelta(gfx::Point(sign(in.hscroll), -sign(in.vscroll)));
++  window->queueEvent(ev);
++}
++
++void EventQueueAndroid::processKey(const AndroidInput& in)
++{
++  WindowAndroid* window = WindowAndroid::instance();
++  if (!window)
++    return;
++
++  const KeyScancode scancode = android_keycode_to_scancode(in.keyCode);
++  android_set_key_pressed(scancode, in.down);
++
++  Event ev;
++  ev.setType(in.down ? Event::KeyDown : Event::KeyUp);
++  ev.setScancode(scancode);
++  ev.setUnicodeChar(in.unicode);
++  ev.setModifiers(android_modifiers(in.metaState));
++  ev.setRepeat(in.repeat);
++  window->queueEvent(ev);
++}
++
++void EventQueueAndroid::processText(const AndroidInput& in)
++{
++  // wchar_t is UTF-32 on Android
++  for (const wchar_t chr : base::from_utf8(in.text)) {
++    if (chr == '\n')
++      keyEvent(kKeyEnter, '\r', kKeyNoneModifier);
++    else
++      keyEvent(kKeyNil, chr, kKeyNoneModifier);
++  }
++}
++
++void EventQueueAndroid::mouseEvent(const Event::Type type,
++                                   const float x,
++                                   const float y,
++                                   const Event::MouseButton button)
++{
++  WindowAndroid* window = WindowAndroid::instance();
++  if (!window)
++    return;
++
++  const gfx::Point pos(int(std::floor(x)), int(std::floor(y)));
++  SystemAndroid::setLastMousePosition(pos);
++
++  Event ev;
++  ev.setType(type);
++  ev.setPosition(pos / window->scale());
++  ev.setModifiers(m_modifiers);
++  ev.setPointerType(m_pointerType);
++  ev.setPressure(m_pressure);
++  ev.setButton(button);
++  window->queueEvent(ev);
++}
++
++void EventQueueAndroid::mouseDown(const float x, const float y, const Event::MouseButton button)
++{
++  if (m_pointerType != PointerType::Mouse)
++    SystemAndroid::setLastTouch();
++
++  const base::tick_t now = base::current_tick();
++  if (m_clickButton == button && now - m_clickTick < kDoubleClickMsecs &&
++      std::hypot(x - m_clickX, y - m_clickY) < dp(kDoubleClickSlop)) {
++    m_clickButton = Event::NoneButton;
++    mouseEvent(Event::MouseDoubleClick, x, y, button);
++    return;
++  }
++  m_clickButton = button;
++  m_clickTick = now;
++  m_clickX = x;
++  m_clickY = y;
++  mouseEvent(Event::MouseDown, x, y, button);
++}
++
++void EventQueueAndroid::keyEvent(const KeyScancode scancode,
++                                 const int unicode,
++                                 const KeyModifiers modifiers)
++{
++  WindowAndroid* window = WindowAndroid::instance();
++  if (!window)
++    return;
++
++  Event ev;
++  ev.setType(Event::KeyDown);
++  ev.setScancode(scancode);
++  ev.setUnicodeChar(unicode);
++  ev.setModifiers(modifiers);
++  window->queueEvent(ev);
++
++  ev.setType(Event::KeyUp);
++  window->queueEvent(ev);
++}
++
++} // namespace os
+diff --git a/os/android/event_queue.h b/os/android/event_queue.h
+new file mode 100644
+index 0000000..e70226c
+--- /dev/null
++++ b/os/android/event_queue.h
+@@ -0,0 +1,92 @@
++// LAF OS Library
++//
++// This file is released under the terms of the MIT license.
++// Read LICENSE.txt for more information.
++
++#ifndef OS_ANDROID_EVENT_QUEUE_INCLUDED
++#define OS_ANDROID_EVENT_QUEUE_INCLUDED
++#pragma once
++
++#include "base/time.h"
++#include "os/android/app.h"
++#include "os/event.h"
++#include "os/event_queue.h"
++
++#include <deque>
++#include <mutex>
++
++namespace os {
++
++// Converts the raw Android input to os::Events. Gestures:
++//
++//   One finger          Left mouse button
++//   Two fingers         Pan and zoom
++//   Two fingers tap     Right click
++//   Three fingers tap   Ctrl+Z
++//   Stylus              Left button (right button with the stylus button)
++class EventQueueAndroid : public EventQueue {
++public:
++  void queueEvent(const Event& ev) override;
++  void getEvent(Event& ev, double timeout) override;
++  void clearEvents() override;
++
++private:
++  enum class Touch {
++    None,
++    Pending,  // One finger is down, but MouseDown wasn't sent yet
++    Dragging, // MouseDown was sent
++    Gesture,  // Two or more fingers
++    Ignore,   // Ignore everything until all fingers are up
++  };
++
++  bool popEvent(Event& ev);
++  bool isEmpty() const;
++
++  void processInput(const AndroidInput& in);
++  void processPointer(const AndroidInput& in);
++  void processMouseLike(const AndroidInput& in);
++  void processFingers(const AndroidInput& in);
++  void processGesture(const AndroidInput& in);
++  void processScroll(const AndroidInput& in);
++  void processKey(const AndroidInput& in);
++  void processText(const AndroidInput& in);
++  void commitPendingTouch();
++
++  void mouseEvent(Event::Type type, float x, float y, Event::MouseButton button);
++  void mouseDown(float x, float y, Event::MouseButton button);
++  void keyEvent(KeyScancode scancode, int unicode, KeyModifiers modifiers);
++
++  mutable std::mutex m_mutex;
++  std::deque<Event> m_events;
++
++  // State of the last pointer input (all these fields are accessed from
++  // the app thread only).
++  KeyModifiers m_modifiers = kKeyNoneModifier;
++  PointerType m_pointerType = PointerType::Unknown;
++  float m_pressure = 0.0f;
++
++  // Mouse/stylus
++  Event::MouseButton m_button = Event::NoneButton;
++
++  // Fingers
++  Touch m_touch = Touch::None;
++  base::tick_t m_downTick = 0;
++  float m_downX = 0.0f, m_downY = 0.0f;
++  int m_maxFingers = 0;
++  bool m_gestureMoved = false;
++  float m_centerX = 0.0f, m_centerY = 0.0f;
++  float m_startX = 0.0f, m_startY = 0.0f;
++  float m_distance = 0.0f, m_startDistance = 0.0f;
++  float m_restX = 0.0f, m_restY = 0.0f;
++
++  // Double click
++  Event::MouseButton m_clickButton = Event::NoneButton;
++  base::tick_t m_clickTick = 0;
++  float m_clickX = 0.0f, m_clickY = 0.0f;
++};
++
++using EventQueueImpl = EventQueueAndroid;
++
++} // namespace os
++
++#endif
+diff --git a/os/android/keys.cpp b/os/android/keys.cpp
+new file mode 100644
+index 0000000..282f387
+--- /dev/null
++++ b/os/android/keys.cpp
+@@ -0,0 +1,116 @@
++// LAF OS Library
++//
++// This file is released under the terms of the MIT license.
++// Read LICENSE.txt for more information.
++
++#ifdef HAVE_CONFIG_H
++  #include "config.h"
++#endif
++
++#include "os/android/keys.h"
++
++#include <android/input.h>
++#include <android/keycodes.h>
++
++#include <bitset>
++
++namespace os {
++
++// Only accessed from the app thread.
++static std::bitset<kKeyScancodes> g_pressed;
++
++KeyScancode android_keycode_to_scancode(const int k)
++{
++  if (k >= AKEYCODE_A && k <= AKEYCODE_Z)
++    return KeyScancode(kKeyA + (k - AKEYCODE_A));
++  if (k >= AKEYCODE_0 && k <= AKEYCODE_9)
++    return KeyScancode(kKey0 + (k - AKEYCODE_0));
++  if (k >= AKEYCODE_NUMPAD_0 && k <= AKEYCODE_NUMPAD_9)
++    return KeyScancode(kKey0Pad + (k - AKEYCODE_NUMPAD_0));
++  if (k >= AKEYCODE_F1 && k <= AKEYCODE_F12)
++    return KeyScancode(kKeyF1 + (k - AKEYCODE_F1));
++
++  switch (k) {
++    case AKEYCODE_BACK: // Same behavior as Esc: close popups, cancel, etc.
++    case AKEYCODE_ESCAPE:          return kKeyEsc;
++    case AKEYCODE_GRAVE:           return kKeyTilde;
++    case AKEYCODE_MINUS:           return kKeyMinus;
++    case AKEYCODE_EQUALS:          return kKeyEquals;
++    case AKEYCODE_DEL:             return kKeyBackspace;
++    case AKEYCODE_TAB:             return kKeyTab;
++    case AKEYCODE_LEFT_BRACKET:    return kKeyOpenbrace;
++    case AKEYCODE_RIGHT_BRACKET:   return kKeyClosebrace;
++    case AKEYCODE_ENTER:           return kKeyEnter;
++    case AKEYCODE_SEMICOLON:       return kKeyColon;
++    case AKEYCODE_APOSTROPHE:      return kKeyQuote;
++    case AKEYCODE_BACKSLASH:       return kKeyBackslash;
++    case AKEYCODE_COMMA:           return kKeyComma;
++    case AKEYCODE_PERIOD:          return kKeyStop;
++    case AKEYCODE_SLASH:           return kKeySlash;
++    case AKEYCODE_SPACE:           return kKeySpace;
++    case AKEYCODE_INSERT:          return kKeyInsert;
++    case AKEYCODE_FORWARD_DEL:     return kKeyDel;
++    case AKEYCODE_MOVE_HOME:       return kKeyHome;
++    case AKEYCODE_MOVE_END:        return kKeyEnd;
++    case AKEYCODE_PAGE_UP:         return kKeyPageUp;
++    case AKEYCODE_PAGE_DOWN:       return kKeyPageDown;
++    case AKEYCODE_DPAD_LEFT:       return kKeyLeft;
++    case AKEYCODE_DPAD_RIGHT:      return kKeyRight;
++    case AKEYCODE_DPAD_UP:         return kKeyUp;
++    case AKEYCODE_DPAD_DOWN:       return kKeyDown;
++    case AKEYCODE_NUMPAD_DIVIDE:   return kKeySlashPad;
++    case AKEYCODE_NUMPAD_MULTIPLY: return kKeyAsterisk;
++    case AKEYCODE_NUMPAD_SUBTRACT: return kKeyMinusPad;
++    case AKEYCODE_NUMPAD_ADD:      return kKeyPlusPad;
++    case AKEYCODE_NUMPAD_DOT:      return kKeyDelPad;
++    case AKEYCODE_NUMPAD_ENTER:    return kKeyEnterPad;
++    case AKEYCODE_NUMPAD_EQUALS:   return kKeyEqualsPad;
++    case AKEYCODE_SHIFT_LEFT:      return kKeyLShift;
++    case AKEYCODE_SHIFT_RIGHT:     return kKeyRShift;
++    case AKEYCODE_CTRL_LEFT:       return kKeyLControl;
++    case AKEYCODE_CTRL_RIGHT:      return kKeyRControl;
++    case AKEYCODE_ALT_LEFT:
++    case AKEYCODE_ALT_RIGHT:       return kKeyAlt;
++    case AKEYCODE_META_LEFT:       return kKeyLWin;
++    case AKEYCODE_META_RIGHT:      return kKeyRWin;
++    case AKEYCODE_MENU:            return kKeyMenu;
++    case AKEYCODE_SCROLL_LOCK:     return kKeyScrLock;
++    case AKEYCODE_NUM_LOCK:        return kKeyNumLock;
++    case AKEYCODE_CAPS_LOCK:       return kKeyCapsLock;
++  }
++  return kKeyNil;
++}
++
++KeyModifiers android_modifiers(const int metaState)
++{
++  int modifiers = kKeyNoneModifier;
++  if (metaState & AMETA_SHIFT_ON)
++    modifiers |= kKeyShiftModifier;
++  if (metaState & AMETA_CTRL_ON)
++    modifiers |= kKeyCtrlModifier;
++  if (metaState & AMETA_ALT_ON)
++    modifiers |= kKeyAltModifier;
++  if (metaState & AMETA_META_ON)
++    modifiers |= kKeyWinModifier;
++  if (g_pressed[kKeySpace])
++    modifiers |= kKeySpaceModifier;
++  return KeyModifiers(modifiers);
++}
++
++bool android_is_key_pressed(const KeyScancode scancode)
++{
++  return (scancode >= 0 && scancode < kKeyScancodes && g_pressed[scancode]);
++}
++
++void android_set_key_pressed(const KeyScancode scancode, const bool pressed)
++{
++  if (scancode > 0 && scancode < kKeyScancodes)
++    g_pressed[scancode] = pressed;
++}
++
++void android_reset_keys()
++{
++  g_pressed.reset();
++}
++
++} // namespace os
+diff --git a/os/android/keys.h b/os/android/keys.h
+new file mode 100644
+index 0000000..5d5fc62
+--- /dev/null
++++ b/os/android/keys.h
+@@ -0,0 +1,23 @@
++// LAF OS Library
++//
++// This file is released under the terms of the MIT license.
++// Read LICENSE.txt for more information.
++
++#ifndef OS_ANDROID_KEYS_INCLUDED
++#define OS_ANDROID_KEYS_INCLUDED
++#pragma once
++
++#include "os/keys.h"
++
++namespace os {
++
++KeyScancode android_keycode_to_scancode(int keyCode);
++KeyModifiers android_modifiers(int metaState);
++
++bool android_is_key_pressed(KeyScancode scancode);
++void android_set_key_pressed(KeyScancode scancode, bool pressed);
++void android_reset_keys();
++
++} // namespace os
++
++#endif
+diff --git a/os/android/screen.h b/os/android/screen.h
+new file mode 100644
+index 0000000..d0d7bea
+--- /dev/null
++++ b/os/android/screen.h
+@@ -0,0 +1,32 @@
++// LAF OS Library
++//
++// This file is released under the terms of the MIT license.
++// Read LICENSE.txt for more information.
++
++#ifndef OS_ANDROID_SCREEN_INCLUDED
++#define OS_ANDROID_SCREEN_INCLUDED
++#pragma once
++
++#include "gfx/color_space.h"
++#include "os/android/app.h"
++#include "os/screen.h"
++#include "os/system.h"
++
++namespace os {
++
++// The area of the screen available for the activity.
++class ScreenAndroid : public Screen {
++public:
++  bool isPrimary() const override { return true; }
++  gfx::Rect bounds() const override { return gfx::Rect(AndroidApp::instance()->windowSize()); }
++  gfx::Rect workarea() const override { return bounds(); }
++  os::ColorSpaceRef colorSpace() const override
++  {
++    return System::instance()->makeColorSpace(gfx::ColorSpace::MakeSRGB());
++  }
++  void* nativeHandle() const override { return nullptr; }
++};
++
++} // namespace os
++
++#endif
+diff --git a/os/android/system.h b/os/android/system.h
+new file mode 100644
+index 0000000..544984c
+--- /dev/null
++++ b/os/android/system.h
+@@ -0,0 +1,64 @@
++// LAF OS Library
++//
++// This file is released under the terms of the MIT license.
++// Read LICENSE.txt for more information.
++
++#ifndef OS_ANDROID_SYSTEM_INCLUDED
++#define OS_ANDROID_SYSTEM_INCLUDED
++#pragma once
++
++#include "base/time.h"
++#include "os/android/app.h"
++#include "os/android/keys.h"
++#include "os/android/screen.h"
++#include "os/common/system.h"
++#include "os/cursor.h"
++
++#include <cmath>
++#include <cstdlib>
++
++namespace os {
++
++// Android doesn't need custom cursors: there is no cursor for
++// touch/stylus and the OS paints its own cursor for a mouse.
++class CursorAndroid : public Cursor {
++public:
++  void* nativeHandle() override { return nullptr; }
++};
++
++class SystemAndroid : public CommonSystem {
++public:
++  ~SystemAndroid() { destroyInstance(); }
++
++  bool isKeyPressed(KeyScancode scancode) override { return android_is_key_pressed(scancode); }
++  void resetKeyPressed() override { android_reset_keys(); }
++
++  CursorRef makeCursor(const Surface*, const gfx::Point&, int) override
++  {
++    return make_ref<CursorAndroid>();
++  }
++
++  gfx::Point mousePosition() const override { return g_mousePos; }
++  void setMousePosition(const gfx::Point& pos) override { g_mousePos = pos; }
++  static void setLastMousePosition(const gfx::Point& pos) { g_mousePos = pos; }
++
++  // Returns true if the user has just touched the screen in the same
++  // line of text of the given position.
++  static bool isRecentTouch(const gfx::Point& pos)
++  {
++    return (base::current_tick() - g_touchTick < 1000 &&
++            std::abs(g_mousePos.y - pos.y) < 24.0f * AndroidApp::instance()->density());
++  }
++  static void setLastTouch() { g_touchTick = base::current_tick(); }
++
++  ScreenRef primaryScreen() override { return make_ref<ScreenAndroid>(); }
++  void listScreens(ScreenList& list) override { list.push_back(primaryScreen()); }
++
++private:
++  static inline gfx::Point g_mousePos;
++  static inline base::tick_t g_touchTick = 0;
++};
++
++} // namespace os
++
++#endif
+diff --git a/os/android/window.cpp b/os/android/window.cpp
+new file mode 100644
+index 0000000..3b4cac8
+--- /dev/null
++++ b/os/android/window.cpp
+@@ -0,0 +1,110 @@
++// LAF OS Library
++//
++// This file is released under the terms of the MIT license.
++// Read LICENSE.txt for more information.
++
++#ifdef HAVE_CONFIG_H
++  #include "config.h"
++#endif
++
++#include "os/android/window.h"
++
++#include "gfx/region.h"
++#include "os/android/app.h"
++#include "os/android/screen.h"
++#include "os/android/system.h"
++#include "os/window_spec.h"
++
++namespace os {
++
++static WindowAndroid* g_window = nullptr;
++
++WindowAndroid::WindowAndroid(const WindowSpec& spec)
++  : m_size(AndroidApp::instance()->windowSize())
++  , m_scale(spec.scale())
++{
++  if (!g_window)
++    g_window = this;
++}
++
++WindowAndroid::~WindowAndroid()
++{
++  if (g_window == this)
++    g_window = nullptr;
++}
++
++WindowAndroid* WindowAndroid::instance()
++{
++  return g_window;
++}
++
++gfx::Size WindowAndroid::clientSize() const
++{
++  return m_size;
++}
++
++void WindowAndroid::setScale(const int scale)
++{
++  m_scale = scale;
++  onResize(m_size);
++  m_invalid = frame();
++}
++
++void WindowAndroid::onNativeResize()
++{
++  m_size = AndroidApp::instance()->windowSize();
++  onResize(m_size);
++  m_invalid = frame();
++}
++
++void WindowAndroid::invalidateRegion(const gfx::Region& rgn)
++{
++  // The region is in surface coordinates (without the scale)
++  m_invalid |= (rgn.bounds() * m_scale) & frame();
++}
++
++void WindowAndroid::flushPaint(const bool force)
++{
++  m_invalid &= frame();
++  if (m_invalid.isEmpty())
++    return;
++
++  const base::tick_t now = base::current_tick();
++  if (!force && now - m_lastPaint < 16)
++    return;
++
++  // Without a native window (app in background) we discard the painting
++  // as the whole window will be repainted when we get a new one.
++  AndroidApp::instance()->withNativeWindow(
++    [this](ANativeWindow* window) { onPaint(window, m_invalid); });
++
++  m_invalid = gfx::Rect();
++  m_lastPaint = now;
++}
++
++void WindowAndroid::setTextInput(const bool state, const gfx::Point& screenCaretPos)
++{
++  if (!state && !m_textInput)
++    return;
++
++  // Dialogs give the focus to their first text field automatically, so
++  // to avoid hiding half of the screen we show the keyboard only when
++  // the user taps the text field.
++  if (state && !m_textInput && !SystemAndroid::isRecentTouch(screenCaretPos))
++    return;
++
++  m_textInput = state;
++  AndroidApp::instance()->showKeyboard(state, screenCaretPos.y);
++}
++
++os::ScreenRef WindowAndroid::screen() const
++{
++  return make_ref<ScreenAndroid>();
++}
++
++os::ColorSpaceRef WindowAndroid::colorSpace() const
++{
++  return screen()->colorSpace();
++}
++
++} // namespace os
+diff --git a/os/android/window.h b/os/android/window.h
+new file mode 100644
+index 0000000..ff07fad
+--- /dev/null
++++ b/os/android/window.h
+@@ -0,0 +1,88 @@
++// LAF OS Library
++//
++// This file is released under the terms of the MIT license.
++// Read LICENSE.txt for more information.
++
++#ifndef OS_ANDROID_WINDOW_INCLUDED
++#define OS_ANDROID_WINDOW_INCLUDED
++#pragma once
++
++#include "base/time.h"
++#include "gfx/rect.h"
++#include "gfx/size.h"
++#include "os/window.h"
++
++struct ANativeWindow;
++
++namespace os {
++
++class WindowSpec;
++
++// The unique window, it always uses the whole area of the activity.
++class WindowAndroid : public Window {
++public:
++  WindowAndroid(const WindowSpec& spec);
++  ~WindowAndroid();
++
++  static WindowAndroid* instance();
++
++  // Called from the event queue (app thread)
++  void onNativeResize();
++  // Copies the invalid area to the screen. If "force" is false, the
++  // painting is limited to the screen refresh rate.
++  void flushPaint(bool force);
++
++  gfx::Rect frame() const override { return gfx::Rect(clientSize()); }
++  void setFrame(const gfx::Rect&) override {}
++  gfx::Rect contentRect() const override { return frame(); }
++  gfx::Rect restoredFrame() const override { return frame(); }
++  gfx::Size clientSize() const;
++
++  int scale() const override { return m_scale; }
++  void setScale(int scale) override;
++
++  bool isVisible() const override { return true; }
++  void setVisible(bool) override {}
++  void activate() override {}
++  void maximize() override {}
++  void minimize() override {}
++  bool isMaximized() const override { return true; }
++  bool isMinimized() const override { return false; }
++  bool isTransparent() const override { return false; }
++  bool isFullscreen() const override { return true; }
++  void setFullscreen(bool) override {}
++  std::string title() const override { return m_title; }
++  void setTitle(const std::string& title) override { m_title = title; }
++
++  void captureMouse() override {}
++  void releaseMouse() override {}
++  void setMousePosition(const gfx::Point&) override {}
++  bool setCursor(NativeCursor) override { return true; }
++  bool setCursor(const CursorRef&) override { return true; }
++
++  void invalidateRegion(const gfx::Region& rgn) override;
++  void performWindowAction(WindowAction, const Event*) override {}
++  std::string getLayout() override { return std::string(); }
++  void setLayout(const std::string&) override {}
++  void setTextInput(bool state, const gfx::Point& screenCaretPos);
++
++  os::ScreenRef screen() const override;
++  os::ColorSpaceRef colorSpace() const override;
++  NativeHandle nativeHandle() const override { return (NativeHandle)this; }
++
++protected:
++  virtual void onPaint(ANativeWindow* window, const gfx::Rect& rc) = 0;
++  virtual void onResize(const gfx::Size& sz) = 0;
++
++private:
++  gfx::Size m_size;
++  int m_scale;
++  std::string m_title;
++  gfx::Rect m_invalid; // In screen pixels
++  base::tick_t m_lastPaint = 0;
++  bool m_textInput = false;
++};
++
++} // namespace os
++
++#endif
+diff --git a/os/common/event_queue.cpp b/os/common/event_queue.cpp
+index f8006cc..22bcacc 100644
+--- a/os/common/event_queue.cpp
++++ b/os/common/event_queue.cpp
+@@ -13,6 +13,8 @@
+   #include "os/win/event_queue.h"
+ #elif LAF_MACOS
+   #include "os/osx/event_queue.h"
++#elif LAF_ANDROID
++  #include "os/android/event_queue.h"
+ #elif LAF_LINUX
+   #include "os/x11/event_queue.h"
+ #endif
+diff --git a/os/skia/skia_surface.cpp b/os/skia/skia_surface.cpp
+index 7c3d2fb..e0cfcdf 100644
+--- a/os/skia/skia_surface.cpp
++++ b/os/skia/skia_surface.cpp
+@@ -34,9 +34,10 @@
+   #include "include/gpu/GrDirectContext.h"
+   #include "include/gpu/ganesh/SkImageGanesh.h"
+   #include "include/gpu/ganesh/gl/GrGLBackendSurface.h"
+-  #include "src/image/SkSurface_Raster.h"
+ #endif
+ 
++#include "src/image/SkSurface_Raster.h"
++
+ #include <memory>
+ #include <stddef.h>
+ 
+diff --git a/os/skia/skia_system.h b/os/skia/skia_system.h
+index 065bfaa..7c6eaf9 100644
+--- a/os/skia/skia_system.h
++++ b/os/skia/skia_system.h
+@@ -26,6 +26,9 @@
+   #include "os/osx/color_space.h"
+   #include "os/osx/system.h"
+   #define SkiaSystemBase SystemOSX
++#elif LAF_ANDROID
++  #include "os/android/system.h"
++  #define SkiaSystemBase SystemAndroid
+ #elif LAF_LINUX
+   #include "os/x11/system.h"
+   #define SkiaSystemBase SystemX11
+@@ -46,6 +49,9 @@ public:
+ 
+   Capabilities capabilities() const override
+   {
++#if LAF_ANDROID
++    return Capabilities(int(Capabilities::WindowScale) | int(Capabilities::ColorSpaces));
++#endif
+     return Capabilities(int(Capabilities::MultipleWindows) | int(Capabilities::CanResizeWindow) |
+                         int(Capabilities::WindowScale) | int(Capabilities::CustomMouseCursor) |
+                         int(Capabilities::ColorSpaces)
+diff --git a/os/skia/skia_window.h b/os/skia/skia_window.h
+index f55ca63..760eef1 100644
+--- a/os/skia/skia_window.h
++++ b/os/skia/skia_window.h
+@@ -19,6 +19,11 @@ using SkiaWindowPlatform = os::SkiaWindowWin;
+ namespace os {
+ using SkiaWindowPlatform = os::SkiaWindowOSX;
+ }
++#elif LAF_ANDROID
++  #include "os/skia/skia_window_android.h"
++namespace os {
++using SkiaWindowPlatform = os::SkiaWindowAndroid;
++}
+ #elif LAF_LINUX
+   #include "os/skia/skia_window_x11.h"
+ namespace os {
+diff --git a/os/skia/skia_window_android.cpp b/os/skia/skia_window_android.cpp
+new file mode 100644
+index 0000000..b10cb7e
+--- /dev/null
++++ b/os/skia/skia_window_android.cpp
+@@ -0,0 +1,94 @@
++// LAF OS Library
++//
++// This file is released under the terms of the MIT license.
++// Read LICENSE.txt for more information.
++
++#ifdef HAVE_CONFIG_H
++  #include "config.h"
++#endif
++
++#include "os/skia/skia_window_android.h"
++
++#include "os/skia/skia_surface.h"
++
++#include <android/native_window.h>
++
++#include <algorithm>
++#include <cstring>
++
++namespace os {
++
++// We copy pixels directly from the Skia bitmap to the Android buffer.
++static_assert(kN32_SkColorType == kRGBA_8888_SkColorType,
++              "Skia must be compiled with RGBA as the native color type");
++
++SkiaWindowAndroid::SkiaWindowAndroid(const WindowSpec& spec) : Base(spec)
++{
++  initColorSpace();
++}
++
++void SkiaWindowAndroid::onPaint(ANativeWindow* window, const gfx::Rect& rc)
++{
++  auto* surface = static_cast<SkiaSurface*>(this->surface());
++  if (!isInitialized() || !surface)
++    return;
++  const SkBitmap& bitmap = surface->bitmap();
++
++  // ANativeWindow_lock() can expand these bounds
++  ARect dirty = { rc.x, rc.y, rc.x2(), rc.y2() };
++  ANativeWindow_Buffer buffer;
++  if (ANativeWindow_lock(window, &buffer, &dirty) != 0)
++    return;
++
++  const int scale = this->scale();
++  const int x1 = std::max(0, dirty.left);
++  const int y1 = std::max(0, dirty.top);
++  const int x2 = std::min(buffer.width, dirty.right);
++  const int y2 = std::min(buffer.height, dirty.bottom);
++
++  // The buffer can have some extra pixels at the right/bottom side when
++  // the window size is not multiple of the scale (or in the middle of a
++  // resize), these pixels are painted in black.
++  const int sx2 = std::clamp(bitmap.width() * scale, x1, std::max(x1, x2));
++  const size_t lineBytes = size_t(std::max(0, x2 - x1)) * 4;
++
++  uint32_t* prevDst = nullptr;
++  int prevV = -1;
++  for (int y = y1; y < y2; ++y) {
++    uint32_t* dst = (uint32_t*)buffer.bits + size_t(y) * buffer.stride + x1;
++    const int v = y / scale;
++    if (v == prevV) {
++      std::memcpy(dst, prevDst, lineBytes);
++      continue;
++    }
++    if (v >= bitmap.height()) {
++      std::memset(dst, 0, lineBytes);
++      continue;
++    }
++
++    const uint32_t* src = bitmap.getAddr32(0, v) + x1 / scale;
++    if (scale == 1) {
++      std::memcpy(dst, src, size_t(sx2 - x1) * 4);
++    }
++    else {
++      uint32_t* p = dst;
++      int u = x1 % scale;
++      for (int x = x1; x < sx2; ++x) {
++        *(p++) = *src;
++        if (++u == scale) {
++          u = 0;
++          ++src;
++        }
++      }
++    }
++    if (sx2 < x2)
++      std::memset(dst + (sx2 - x1), 0, size_t(x2 - sx2) * 4);
++
++    prevDst = dst;
++    prevV = v;
++  }
++
++  ANativeWindow_unlockAndPost(window);
++}
++
++} // namespace os
+diff --git a/os/skia/skia_window_android.h b/os/skia/skia_window_android.h
+new file mode 100644
+index 0000000..6ff017c
+--- /dev/null
++++ b/os/skia/skia_window_android.h
+@@ -0,0 +1,28 @@
++// LAF OS Library
++//
++// This file is released under the terms of the MIT license.
++// Read LICENSE.txt for more information.
++
++#ifndef OS_SKIA_SKIA_WINDOW_ANDROID_INCLUDED
++#define OS_SKIA_SKIA_WINDOW_ANDROID_INCLUDED
++#pragma once
++
++#include "base/disable_copying.h"
++#include "os/android/window.h"
++#include "os/skia/skia_window_base.h"
++
++namespace os {
++
++class SkiaWindowAndroid : public SkiaWindowBase<WindowAndroid> {
++public:
++  SkiaWindowAndroid(const WindowSpec& spec);
++
++private:
++  void onPaint(ANativeWindow* window, const gfx::Rect& rc) override;
++
++  DISABLE_COPYING(SkiaWindowAndroid);
++};
++
++} // namespace os
++
++#endif
+diff --git a/text/skia_font_mgr.cpp b/text/skia_font_mgr.cpp
+index 977b6de..67592e5 100644
+--- a/text/skia_font_mgr.cpp
++++ b/text/skia_font_mgr.cpp
+@@ -15,6 +15,8 @@
+   #include "include/ports/SkTypeface_win.h"
+ #elif LAF_MACOS
+   #include "include/ports/SkFontMgr_mac_ct.h"
++#elif LAF_ANDROID
++  #include "include/ports/SkFontMgr_android.h"
+ #elif LAF_LINUX
+   #include "include/ports/SkFontMgr_fontconfig.h"
+ #endif
+@@ -116,6 +118,8 @@ SkiaFontMgr::SkiaFontMgr()
+   m_skFontMgr = SkFontMgr_New_DirectWrite();
+ #elif LAF_MACOS
+   m_skFontMgr = SkFontMgr_New_CoreText(nullptr);
++#elif LAF_ANDROID
++  m_skFontMgr = SkFontMgr_New_Android(nullptr);
+ #elif LAF_LINUX
+   m_skFontMgr = SkFontMgr_New_FontConfig(nullptr);
+ #endif

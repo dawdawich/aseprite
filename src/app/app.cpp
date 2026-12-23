@@ -79,6 +79,9 @@
 
 #if LAF_MACOS
   #include "os/osx/system.h"
+#elif LAF_ANDROID
+  #include "app/ini_file.h"
+  #include "os/android/app.h"
 #elif LAF_LINUX
   #include "os/x11/system.h"
 #endif
@@ -496,6 +499,15 @@ void App::run(const bool runGuiManager)
       // In Windows we use a custom webp decoder for drag & drop operations.
       os::set_decode_webp(util::decode_webp);
   #endif
+#endif
+
+#if LAF_ANDROID
+      // Android can kill the process when the app is in background, so
+      // we cannot wait until ~App() to save the preferences.
+      os::AndroidApp::instance()->onPause = [] {
+        Preferences::instance().save();
+        flush_config_file();
+      };
 #endif
 
 #if LAF_LINUX
